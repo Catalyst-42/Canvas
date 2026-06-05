@@ -1,6 +1,5 @@
 node_modules/
 scripts/
-.DS_Store
+data/
 
-canvas.json
-history.jsonl
+.DS_Store

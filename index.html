@@ -10,42 +10,32 @@
     <div class="sidebar">
       <div class="tool-group">
         <label for="color">Color</label>
-        <input type="color" id="color" value="#000000">
+        <input type="color" id="color" value="#FFFFFF">
       </div>
       <div class="tool-group">
-        <label for="brushSize">Brush size</label>
+        <label for="brushSize">Brush size: <span id="sizeValue" class="size-value">1</span>
+        </label>
         <input type="range" id="brushSize" min="1" max="20" value="1">
-        <span id="sizeValue" class="size-value">1</span>
       </div>
       <div class="tool-group">
-        <div class="palette-title">Preset colors</div>
+        <div class="palette-title">Colors</div>
         <div class="color-palette">
-          <button type="button" class="color-swatch" data-color="#000000" style="background:#000000"></button>
-          <button type="button" class="color-swatch" data-color="#1D2B53" style="background:#1D2B53"></button>
-          <button type="button" class="color-swatch" data-color="#7E2553" style="background:#7E2553"></button>
-          <button type="button" class="color-swatch" data-color="#008751" style="background:#008751"></button>
-          <button type="button" class="color-swatch" data-color="#AB5236" style="background:#AB5236"></button>
-          <button type="button" class="color-swatch" data-color="#5F574F" style="background:#5F574F"></button>
-          <button type="button" class="color-swatch" data-color="#C2C3C7" style="background:#C2C3C7"></button>
-          <button type="button" class="color-swatch" data-color="#FFF1E8" style="background:#FFF1E8"></button>
-          <button type="button" class="color-swatch" data-color="#FF004D" style="background:#FF004D"></button>
-          <button type="button" class="color-swatch" data-color="#FFA300" style="background:#FFA300"></button>
-          <button type="button" class="color-swatch" data-color="#FFEC27" style="background:#FFEC27"></button>
-          <button type="button" class="color-swatch" data-color="#00E436" style="background:#00E436"></button>
-          <button type="button" class="color-swatch" data-color="#29ADFF" style="background:#29ADFF"></button>
-          <button type="button" class="color-swatch" data-color="#83769C" style="background:#83769C"></button>
-          <button type="button" class="color-swatch" data-color="#FF77A8" style="background:#FF77A8"></button>
-          <button type="button" class="color-swatch" data-color="#FFCCAA" style="background:#FFCCAA"></button>
+          <button type="button" class="color-swatch" data-color="#000000" style="background:#000000"
+            aria-label="black"></button>
+          <button type="button" class="color-swatch" data-color="#FFFFFF"
+            style="background:#FFFFFF; border:1px solid #000000" aria-label="white"></button>
         </div>
       </div>
     </div>
     <div class="canvas-wrapper">
-      <canvas id="canvas" width="768" height="768"></canvas>
+      <canvas id="canvas" width="256" height="192"></canvas>
     </div>
   </div>
   <script src="/socket.io/socket.io.js"></script>
   <script>
-    const SIZE = 256;
+    const WIDTH = 256;
+    const HEIGHT = 192;
+
     const canvas = document.getElementById('canvas');
     const ctx = canvas.getContext('2d');
     const socket = io();
@@ -56,12 +46,16 @@
 
     let isDrawing = false;
     let lastPos = null;
-    let drawingColor = '#000000';
+    let drawingColor = '#FFFFFF';
+    const outbound = [];
+    const incomingDrawQueue = [];
 
-    canvas.width = SIZE;
-    canvas.height = SIZE;
-    canvas.style.width = '768px';
-    canvas.style.height = '768px';
+    canvas.width = WIDTH;
+    canvas.height = HEIGHT;
+
+    // Scale up for display
+    canvas.style.width = (WIDTH * 3) + 'px';
+    canvas.style.height = (HEIGHT * 3) + 'px';
 
     function drawPixel(x, y, color) {
       ctx.fillStyle = color;
@@ -69,8 +63,8 @@
     }
 
     function drawFullGrid(canvasData) {
-      for (let i = 0; i < SIZE; i++) {
-        for (let j = 0; j < SIZE; j++) {
+      for (let i = 0; i < WIDTH; i++) {
+        for (let j = 0; j < HEIGHT; j++) {
           drawPixel(i, j, canvasData[i][j]);
         }
       }
@@ -103,22 +97,22 @@
       }
 
       for (const p of points) {
-        socket.emit('paint', { x: p.x, y: p.y, color, size });
+        outbound.push({ x: p.x, y: p.y, color, size });
       }
     }
 
     function handleDraw(e) {
       if (!isDrawing) return;
       const { x, y } = getPixelFromMouse(e);
-      if (x < 0 || x >= SIZE || y < 0 || y >= SIZE) return;
+      if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return;
 
-      const brushSize = parseInt(document.getElementById('brushSize').value);
+      const brushSize = parseInt(brushSizeInput.value);
       const color = drawingColor;
 
       if (lastPos) {
         drawLine(lastPos.x, lastPos.y, x, y, color, brushSize);
       } else {
-        socket.emit('paint', { x, y, color, size: brushSize });
+        outbound.push({ x, y, color, size: brushSize });
       }
 
       lastPos = { x, y };
@@ -126,17 +120,31 @@
 
     socket.on('init', (data) => drawFullGrid(data));
     socket.on('updates', (updates) => {
-      for (const { x, y, color } of updates) {
-        drawPixel(x, y, color);
-      }
+      incomingDrawQueue.push(...updates);
     });
+
+    // Flush outbound buffer to server at limited rate
+    setInterval(() => {
+      if (outbound.length === 0) return;
+      const batch = outbound.splice(0, outbound.length);
+      socket.emit('paint', { points: batch });
+    }, 40);
+
+    function renderLoop() {
+      if (incomingDrawQueue.length > 0) {
+        const batch = incomingDrawQueue.splice(0, incomingDrawQueue.length);
+        for (const { x, y, color } of batch) drawPixel(x, y, color);
+      }
+      requestAnimationFrame(renderLoop);
+    }
+    requestAnimationFrame(renderLoop);
 
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     canvas.addEventListener('mousedown', (e) => {
       isDrawing = true;
       lastPos = null;
-      drawingColor = e.button === 2 ? '#000000' : colorInput.value;
+      drawingColor = e.button === 2 ? '#ffffff' : colorInput.value;
       handleDraw(e);
     });
 
@@ -168,7 +176,7 @@
     });
 
     setColor(colorInput.value);
-    drawFullGrid(Array(SIZE).fill().map(() => Array(SIZE).fill('#000000')));
+    drawFullGrid(Array(WIDTH).fill().map(() => Array(HEIGHT).fill('#000000')));
   </script>
 </body>
 
