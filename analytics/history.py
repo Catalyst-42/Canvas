@@ -1,0 +1,274 @@
+import bisect
+import datetime
+import json
+import shutil
+import signal
+import subprocess
+import sys
+from collections import deque
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+try:
+    import orjson
+
+    json_loads = orjson.loads
+except ImportError:
+    json_loads = json.loads
+
+WIDTH, HEIGHT = 256, 192
+HEADER_HEIGHT = 16
+SCALE_FACTOR = 2
+OUT_W = WIDTH * SCALE_FACTOR
+HEADER_H_OUT = HEADER_HEIGHT * SCALE_FACTOR
+OUT_H = HEIGHT * SCALE_FACTOR + HEADER_H_OUT
+
+OUTPUT_FPS = 30
+VIDEO_SECONDS_PER_HISTORY_HOUR = 3
+MAX_IDLE_REAL_SECONDS = 30 * 60
+MIN_FRAMES = 30
+BURST_FACTOR = 5.0
+TIMESTAMP_SCALE = 1e-3
+
+CRF = 30
+PRESET = "veryfast"
+
+ANALYTICS_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = ANALYTICS_DIR.parent
+HISTORY_DIR = PROJECT_DIR / "dumps"
+
+
+def iter_events(path):
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                event = json_loads(line)
+                x = int(event["x"])
+                y = int(event["y"])
+                color = event["color"].lstrip("#")
+                if len(color) != 6 or not (0 <= x < WIDTH and 0 <= y < HEIGHT):
+                    continue
+                pixel = (int(color[4:6], 16), int(color[2:4], 16), int(color[0:2], 16))
+                ts = float(event["timestamp"]) * TIMESTAMP_SCALE
+                yield x, y, pixel, ts
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                continue
+
+
+def format_ts(ts):
+    try:
+        return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+    except (OSError, ValueError, OverflowError):
+        return f"{ts:.1f}"
+
+
+def scan(path):
+    hist = {}
+    t0 = t1 = None
+    n = 0
+    for _, _, _, ts in iter_events(path):
+        if t0 is None:
+            t0 = ts
+        t1 = ts
+        s = int(ts)
+        hist[s] = hist.get(s, 0) + 1
+        n += 1
+    return hist, t0, t1, n
+
+
+def build_frame_times(active_secs, cum_out, n_frames, natural_frames):
+    times = []
+    last = float(active_secs[-1])
+    for i in range(n_frames):
+        if i >= natural_frames:
+            times.append(last)
+            continue
+        target = i / OUTPUT_FPS
+        if target <= cum_out[0]:
+            times.append(float(active_secs[0]))
+            continue
+        if target >= cum_out[-1]:
+            times.append(last)
+            continue
+        j = bisect.bisect_right(cum_out, target) - 1
+        if j >= len(active_secs) - 1:
+            times.append(last)
+            continue
+        span = cum_out[j + 1] - cum_out[j]
+        if span <= 0:
+            times.append(float(active_secs[j + 1]))
+        else:
+            frac = (target - cum_out[j]) / span
+            times.append(active_secs[j] + frac * (active_secs[j + 1] - active_secs[j]))
+    return times
+
+
+def create_video_for_history(history_path):
+    output_video = ANALYTICS_DIR / "out" / f"{history_path.stem}.mp4"
+    output_video.parent.mkdir(parents=True, exist_ok=True)
+
+    hist, t0, t1, n_events = scan(history_path)
+    if n_events == 0:
+        print(f"{history_path.name}: empty, skipping.")
+        return True
+
+    active_secs = sorted(hist.keys())
+    scale = VIDEO_SECONDS_PER_HISTORY_HOUR / 3600.0
+    cum_out = [0.0]
+    for i in range(1, len(active_secs)):
+        gap = active_secs[i] - active_secs[i - 1]
+        cum_out.append(
+            cum_out[-1] + (gap * scale if gap <= MAX_IDLE_REAL_SECONDS else 0.0)
+        )
+
+    total_out = cum_out[-1] + scale
+    natural_frames = max(1, int(round(total_out * OUTPUT_FPS)))
+    n_frames = max(natural_frames, MIN_FRAMES)
+
+    events_per_frame = max(1.0, n_events / n_frames)
+    drain_cap = max(1, int(events_per_frame * BURST_FACTOR))
+
+    span = max(0.0, t1 - t0)
+    frame_times = build_frame_times(active_secs, cum_out, n_frames, natural_frames)
+
+    canvas = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
+    frame_buffer = np.zeros((OUT_H, OUT_W, 3), dtype=np.uint8)
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        print("ffmpeg not found in PATH")
+        return False
+
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-vcodec",
+        "rawvideo",
+        "-s",
+        f"{OUT_W}x{OUT_H}",
+        "-pix_fmt",
+        "bgr24",
+        "-r",
+        str(OUTPUT_FPS),
+        "-i",
+        "-",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        PRESET,
+        "-crf",
+        str(CRF),
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        str(output_video),
+    ]
+    writer = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+
+    def emit(ts):
+        upscaled = cv2.resize(
+            canvas, (OUT_W, OUT_H - HEADER_H_OUT), interpolation=cv2.INTER_NEAREST
+        )
+        frame_buffer[HEADER_H_OUT:] = upscaled
+        frame_buffer[:HEADER_H_OUT] = 0
+        cv2.putText(
+            frame_buffer,
+            format_ts(ts),
+            (6, HEADER_H_OUT - 10),
+            cv2.FONT_HERSHEY_PLAIN,
+            1.0,
+            (255, 255, 255),
+            1,
+            cv2.LINE_8,
+        )
+        writer.stdin.write(frame_buffer.tobytes())
+
+    print(
+        f"{history_path.name}: {span / 3600.0:.2f}h, {n_events:,} events, "
+        f"{total_out:.1f}s video, {n_frames} frames"
+    )
+
+    step = max(1, n_frames // 100)
+    try:
+        it = iter_events(history_path)
+        next_event = next(it, None)
+        backlog = deque()
+
+        for i, ft in enumerate(frame_times):
+            while next_event is not None and next_event[3] <= ft:
+                backlog.append(next_event)
+                next_event = next(it, None)
+
+            drained = 0
+            while backlog and drained < drain_cap:
+                x, y, pixel, _ = backlog.popleft()
+                canvas[y, x] = pixel
+                drained += 1
+
+            emit(ft)
+
+            if i % step == 0 or i == n_frames - 1:
+                pct = (i + 1) * 100.0 / n_frames
+                sys.stdout.write(f"\r  {pct:5.1f}%  backlog {len(backlog):>7}")
+                sys.stdout.flush()
+
+        if backlog:
+            for x, y, pixel, _ in backlog:
+                canvas[y, x] = pixel
+            emit(frame_times[-1])
+
+        sys.stdout.write("\r" + " " * 40 + "\r")
+        sys.stdout.flush()
+
+    except KeyboardInterrupt:
+        print("interrupted, finalizing...")
+    finally:
+        try:
+            writer.stdin.close()
+        except Exception:
+            pass
+        writer.wait()
+
+    print(f"done: {output_video.name} | {n_frames} frames")
+    return True
+
+
+def run(targets):
+    files = []
+    if targets:
+        for t in targets:
+            p = Path(t)
+            if not p.exists():
+                candidate = HISTORY_DIR / t
+                if candidate.exists():
+                    p = candidate
+                else:
+                    if p.suffix != ".jsonl":
+                        candidate = HISTORY_DIR / f"{t}.jsonl"
+                        if candidate.exists():
+                            p = candidate
+            if p.exists():
+                files.append(p)
+            else:
+                print(f"skip: not found {t}")
+    if not files:
+        files = sorted(HISTORY_DIR.glob("*.jsonl"))
+    if not files:
+        print(f"no jsonl in {HISTORY_DIR}")
+        return
+    for p in files:
+        create_video_for_history(p)
+
+
+signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+run(sys.argv[1:])

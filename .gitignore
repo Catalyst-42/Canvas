@@ -1,5 +1,8 @@
 node_modules/
+analytics/out/
 scripts/
+dumps/
 data/
 
+__pycache__
 .DS_Store
