@@ -1,6 +1,8 @@
+import argparse
 import bisect
 import datetime
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -10,6 +12,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from PIL import GifImagePlugin, Image, ImageDraw, ImageFont
 
 try:
     import orjson
@@ -34,6 +37,7 @@ TIMESTAMP_SCALE = 1e-3
 
 CRF = 30
 PRESET = "veryfast"
+GIF_FRAME_DURATION_MS = 50
 
 ANALYTICS_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = ANALYTICS_DIR.parent
@@ -243,7 +247,85 @@ def create_video_for_history(history_path):
     return True
 
 
-def run(targets):
+def create_gif_for_histories(history_paths, output_path, min_changed_pixels):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = output_path.with_name(f".{output_path.name}.tmp")
+    canvas = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
+    displayed = np.zeros_like(canvas)
+    changed = set()
+    frame_count = 0
+    event_count = 0
+
+    def valid_events():
+        for history_path in history_paths:
+            for x, y, pixel, ts in iter_events(history_path):
+                timestamp_ms = ts / TIMESTAMP_SCALE
+                if 1e12 <= timestamp_ms < 1e13:
+                    yield x, y, pixel, ts
+
+    events = iter(valid_events())
+    first_event = next(events, None)
+    if first_event is None:
+        print("No usable history events found.")
+        return True
+
+    try:
+        with temporary_path.open("wb") as output:
+            def emit(ts):
+                nonlocal frame_count
+                rgb = np.repeat(np.repeat(canvas[:, :, ::-1], SCALE_FACTOR, axis=0), SCALE_FACTOR, axis=1)
+                frame = Image.new("RGB", (OUT_W, OUT_H), (0, 0, 0))
+                frame.paste(Image.fromarray(rgb), (0, HEADER_H_OUT))
+                ImageDraw.Draw(frame).text(
+                    (6, 4), format_ts(ts), fill=(255, 255, 255), font=ImageFont.load_default()
+                )
+                indexed = frame.convert("P", palette=Image.Palette.ADAPTIVE, colors=256)
+                params = {
+                    "duration": GIF_FRAME_DURATION_MS,
+                    "disposal": 2,
+                    "include_color_table": True,
+                }
+                if frame_count == 0:
+                    for block in GifImagePlugin._get_global_header(
+                        indexed, {"loop": 0, **params}
+                    ):
+                        output.write(block)
+                GifImagePlugin._write_frame_data(output, indexed, (0, 0), params)
+                frame_count += 1
+
+            first_x, first_y, first_pixel, first_ts = first_event
+            emit(first_ts)
+
+            def apply_event(x, y, pixel, ts):
+                nonlocal event_count
+                if not np.array_equal(canvas[y, x], pixel):
+                    canvas[y, x] = pixel
+                    if np.array_equal(canvas[y, x], displayed[y, x]):
+                        changed.discard((x, y))
+                    else:
+                        changed.add((x, y))
+                event_count += 1
+                if len(changed) > min_changed_pixels:
+                    emit(ts)
+                    displayed[:] = canvas
+                    changed.clear()
+
+            apply_event(first_x, first_y, first_pixel, first_ts)
+            for event in events:
+                apply_event(*event)
+            output.write(b";")
+        os.replace(temporary_path, output_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+    print(
+        f"done: {output_path.name} | {frame_count:,} frames, "
+        f"{event_count:,} events, threshold > {min_changed_pixels:,} changed pixels"
+    )
+    return True
+
+
+def resolve_history_files(targets):
     files = []
     if targets:
         for t in targets:
@@ -265,10 +347,37 @@ def run(targets):
         files = sorted(HISTORY_DIR.glob("*.jsonl"))
     if not files:
         print(f"no jsonl in {HISTORY_DIR}")
-        return
-    for p in files:
-        create_video_for_history(p)
+    return files
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("targets", nargs="*", help="JSONL files (default: dumps/*.jsonl)")
+    parser.add_argument("--gif", action="store_true", help="generate one animated GIF")
+    parser.add_argument(
+        "--min-changed-pixels",
+        type=int,
+        default=256,
+        help="emit a GIF frame after more than this many changed pixels (default: 256)",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="GIF output path (default: analytics/out/full-history.gif)",
+    )
+    args = parser.parse_args()
+    if args.min_changed_pixels < 0:
+        parser.error("--min-changed-pixels must be zero or greater")
+
+    files = resolve_history_files(args.targets)
+    if args.gif:
+        output_path = args.output or ANALYTICS_DIR / "out" / "full-history.gif"
+        create_gif_for_histories(files, output_path, args.min_changed_pixels)
+    else:
+        for path in files:
+            create_video_for_history(path)
 
 
 signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
-run(sys.argv[1:])
+if __name__ == "__main__":
+    main()
