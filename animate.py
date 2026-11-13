@@ -1,10 +1,11 @@
 import json
-import cv2
-import numpy as np
 from datetime import datetime
 
+import cv2
+import numpy as np
+
 # Constants
-INPUT_FILE = "./data/sorted_history.jsonl"
+INPUT_FILE = "./data/history.jsonl"
 OUTPUT_FILE = "./data/animation.mp4"
 UPSCALE_FACTOR = 1
 BASE_WIDTH = 256
@@ -78,6 +79,11 @@ for line in lines:
 # Finish
 out.release()
 print(f"Animation ready: {OUTPUT_FILE}")
+
+# Save final canvas
+final_canvas_path = "./data/final_canvas.png"
+cv2.imwrite(final_canvas_path, canvas)
+print(f"Final canvas saved: {final_canvas_path}")
 
 # Statistics
 print("\nAnimation statistics:")
