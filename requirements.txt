@@ -1,3 +1,6 @@
-opencv-python
 numpy
-Pillow
+opencv-python
+psycopg
+psycopg-binary
+python-dotenv
+typing_extensions

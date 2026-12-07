@@ -1,19 +1,19 @@
 {
   "name": "canvas",
-  "version": "1.0.0",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Realtime pixel canvas backed by PostgreSQL",
   "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
     "start": "node server.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "description": "",
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
-    "canvas": "^3.2.3",
+    "dotenv": "^18.0.10",
     "express": "^5.2.1",
-    "gif-encoder-2": "^1.0.5",
+    "pg": "^8.16.3",
     "socket.io": "^4.8.3"
   }
 }

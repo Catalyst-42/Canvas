@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+
+  <title>Canvas</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+
+<body>
+  <div class="app-shell">
+    <div class="sidebar">
+      <div class="tool-group">
+        <label for="colorA">First color</label>
+        <input type="color" id="colorA" value="#FFF1E8">
+
+        <label for="colorB">Second color</label>
+        <input type="color" id="colorB" value="#000000">
+      </div>
+
+      <div class="tool-group">
+        <label for="brushSize">
+          Brush size: <span id="sizeValue" class="size-value">2</span>
+        </label>
+        <input type="range" id="brushSize" min="1" max="40" value="2">
+      </div>
+
+      <div class="tool-group">
+        <label class="palette-title">Colors</label>
+        <div class="color-palette" id="colorPalette">
+          <button type="button" class="color-swatch" data-color="#000000" aria-label="black"></button>
+          <button type="button" class="color-swatch" data-color="#1D2B53" aria-label="dark-blue"></button>
+          <button type="button" class="color-swatch" data-color="#7E2553" aria-label="dark-purple"></button>
+          <button type="button" class="color-swatch" data-color="#008751" aria-label="dark-green"></button>
+          <button type="button" class="color-swatch" data-color="#AB5236" aria-label="brown"></button>
+          <button type="button" class="color-swatch" data-color="#5F574F" aria-label="dark-gray"></button>
+          <button type="button" class="color-swatch" data-color="#C2C3C7" aria-label="light-gray"></button>
+          <button type="button" class="color-swatch" data-color="#FFF1E8" aria-label="white"></button>
+          <button type="button" class="color-swatch" data-color="#FF004D" aria-label="red"></button>
+          <button type="button" class="color-swatch" data-color="#FFA300" aria-label="orange"></button>
+          <button type="button" class="color-swatch" data-color="#FFEC27" aria-label="yellow"></button>
+          <button type="button" class="color-swatch" data-color="#00E436" aria-label="green"></button>
+          <button type="button" class="color-swatch" data-color="#29ADFF" aria-label="light-blue"></button>
+          <button type="button" class="color-swatch" data-color="#83769C" aria-label="purple"></button>
+          <button type="button" class="color-swatch" data-color="#FF77A8" aria-label="pink"></button>
+          <button type="button" class="color-swatch" data-color="#FFCCAA" aria-label="light-peach"></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="canvas-wrapper">
+      <canvas id="canvas"></canvas>
+    </div>
+  </div>
+
+  <script src="./socket.io/socket.io.js"></script>
+  <script src="./script.js"></script>
+</body>
+
+</html>

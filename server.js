@@ -1,134 +1,205 @@
+require('dotenv').config();
+
 const express = require('express');
 const http = require('http');
+
 const { Server } = require('socket.io');
-const fs = require('fs');
-const path = require('path');
+
+const routes = require('./src/routes');
+const { canvas, WIDTH, HEIGHT, setPixel, getPixel, expandBrush } = require('./src/canvas');
+const { decodePaintMessage, UPDATE_RECORD_SIZE } = require('./src/protocol');
+const { pool, initializeDatabase, upsertPixels, deletePixels, insertHistory } = require('./src/database');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, { maxHttpBufferSize: 1e6 });
 
-const PORT = 8082;
+const PORT = Number(process.env.PORT);
+const HOST = process.env.HOST;
 
-const WIDTH = 256;
-const HEIGHT = 192;
+const state = {
+  paintQueue: [],
+  flushRunning: false,
+  flushTimer: null,
+  retryDelay: 250,
+  retryAfter: 0,
+  shuttingDown: false,
+  shutdownPromise: null,
+};
 
-const DEFAULT_COLOR = '#000000';
+async function flushPaintQueue() {
+  if (state.flushRunning || state.paintQueue.length === 0 || Date.now() < state.retryAfter)
+    return;
 
-const DATA_DIRECTORY = './data';
-const SAVE_FILE = './data/canvas.json';
-const HISTORY_FILE = './data/history.jsonl';
+  state.flushRunning = true;
+  const batch = state.paintQueue.splice(0, 10_000);
+  let client = null;
 
-let canvas;
-
-// Load state
-if (!fs.existsSync(DATA_DIRECTORY)) {
-  fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
-  console.log('Created data directory:', DATA_DIRECTORY);
-}
-
-if (fs.existsSync(SAVE_FILE)) {
-  canvas = JSON.parse(fs.readFileSync(SAVE_FILE));
-  console.log('Canvas loaded');
-} else {
-  canvas = Array(WIDTH).fill().map(() => Array(HEIGHT).fill(DEFAULT_COLOR));
-  console.log('New canvas created');
-}
-
-async function saveCanvas() {
   try {
-    await fs.promises.writeFile(SAVE_FILE, JSON.stringify(canvas));
-  } catch (err) {
-    console.error('Failed to save canvas:', err);
+    const pixelChanges = new Map();
+    const history = [];
+
+    for (const point of batch) {
+      expandBrush(point, pixelChanges);
+      history.push({
+        timestamp: Date.now(),
+        x: point.x,
+        y: point.y,
+        color: point.color,
+        size: point.size
+      });
+    }
+
+    const changed = []
+    const black = [];
+
+    for (const pixel of pixelChanges.values()) {
+      const current = getPixel(pixel.x, pixel.y);
+      if (current.r === pixel.r && current.g === pixel.g && current.b === pixel.b)
+        continue;
+
+      if (pixel.r === 0 && pixel.g === 0 && pixel.b === 0)
+        black.push(pixel);
+      else
+        changed.push(pixel);
+    }
+
+    client = await pool.connect();
+
+    await client.query('BEGIN');
+
+    await upsertPixels(changed, client);
+    await deletePixels(black, client);
+    await insertHistory(history, client);
+
+    await client.query('COMMIT');
+
+    const updates = changed.concat(black);
+
+    for (const pixel of updates)
+      setPixel(pixel.x, pixel.y, pixel.r, pixel.g, pixel.b);
+
+    if (updates.length > 0) {
+      const buffer = Buffer.alloc(updates.length * UPDATE_RECORD_SIZE);
+      let offset = 0;
+
+      for (const pixel of updates) {
+        buffer[offset++] = pixel.x;
+        buffer[offset++] = pixel.y;
+        buffer[offset++] = pixel.r;
+        buffer[offset++] = pixel.g;
+        buffer[offset++] = pixel.b;
+      }
+
+      io.emit('canvas:update', buffer);
+    }
+
+    state.retryDelay = 250;
+    state.retryAfter = 0;
+
+  } catch (error) {
+    if (client) {
+      try {
+        await client.query('ROLLBACK');
+      }
+      catch { }
+    }
+
+    state.paintQueue.unshift(...batch);
+    state.retryAfter = Date.now() + state.retryDelay;
+    state.retryDelay = Math.min(state.retryDelay * 2, 10000);
+
+    console.error('Database batch failed:', error.message);
+  } finally {
+    if (client)
+      client.release();
+
+    state.flushRunning = false;
   }
 }
 
-// History batching
-const historyQueue = [];
-function queueHistory(entry) {
-  historyQueue.push(entry);
-}
+// API
+app.use(routes);
 
-async function flushHistory() {
-  if (historyQueue.length === 0) return;
-  const items = historyQueue.splice(0, historyQueue.length);
-  const toWrite = items.map(e => JSON.stringify(e)).join('\n') + '\n';
-  try {
-    await fs.promises.appendFile(HISTORY_FILE, toWrite);
-  } catch (err) {
-    console.error('Failed to append history:', err);
-  }
-}
+io.on('connection', socket => {
+  if (state.shuttingDown)
+    return socket.disconnect(true);
 
-const paintQueue = [];
-let isFlushing = false;
+  socket.emit('canvas:init', Buffer.from(canvas));
 
-app.use(express.static(__dirname));
+  socket.on('canvas:paint', payload => {
+    if (state.shuttingDown)
+      return;
 
-app.get('/', (req, res) => {
-  res.sendFile(__dirname + '/index.html');
-});
+    const points = decodePaintMessage(payload);
 
-io.on('connection', (socket) => {
-  socket.emit('init', canvas);
-  socket.on('paint', (payload) => {
-    // Payload can be: { x,y,color,size } or { points: [...] }
-    const items = [];
-    if (payload && Array.isArray(payload.points)) {
-      for (const p of payload.points) items.push(p);
-    } else if (Array.isArray(payload)) {
-      for (const p of payload) items.push(p);
-    } else if (payload && typeof payload.x === 'number') {
-      items.push(payload);
-    }
+    if (!points)
+      return socket.emit('canvas:error', { message: 'Invalid paint message' });
 
-    for (const it of items) {
-      paintQueue.push(it);
-    }
+    if (state.paintQueue.length + points.length > 100_000)
+      return socket.emit('canvas:error', { message: 'Paint queue is full' });
+
+    for (const point of points)
+      state.paintQueue.push(point);
   });
 });
 
-// Flush queue
-setInterval(async () => {
-  if (isFlushing) return;
-  if (paintQueue.length === 0) return;
-  isFlushing = true;
-  const batch = paintQueue.splice(0, paintQueue.length);
-  const updates = [];
+// Lifecycle
+async function start() {
+  await initializeDatabase();
+  state.flushTimer = setInterval(flushPaintQueue, 50);
 
-  for (const item of batch) {
-    const px = item.x;
-    const py = item.y;
-    const color = item.color;
-    const size = item.size || 1;
-    const radius = Math.floor(size / 2);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(PORT, HOST, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
 
-    for (let dx = -radius; dx <= radius; dx++) {
-      for (let dy = -radius; dy <= radius; dy++) {
-        const nx = px + dx;
-        const ny = py + dy;
-        if (nx >= 0 && nx < WIDTH && ny >= 0 && ny < HEIGHT) {
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          if (dist <= radius && canvas[nx][ny] !== color) {
-            canvas[nx][ny] = color;
-            updates.push({ x: nx, y: ny, color });
-          }
-        }
+  console.log(`Server available at http://${HOST}:${PORT}`);
+}
+
+async function shutdown(signal) {
+  if (state.shutdownPromise)
+    return state.shutdownPromise;
+
+  state.shutdownPromise = (async () => {
+    console.log(`Shutting down...`);
+
+    state.shuttingDown = true;
+
+    if (state.flushTimer)
+      clearInterval(state.flushTimer);
+
+    await new Promise(resolve => io.close(resolve));
+    const deadline = Date.now() + 30_000;
+
+    while ((state.paintQueue.length > 0 || state.flushRunning) && Date.now() < deadline) {
+      if (!state.flushRunning && state.paintQueue.length > 0)
+        await flushPaintQueue();
+
+      if (state.paintQueue.length > 0 || state.flushRunning) {
+        await new Promise(r => setTimeout(r, state.retryAfter > Date.now() ? Math.min(state.retryAfter - Date.now(), 500) : 50));
       }
     }
 
-    queueHistory({ timestamp: Date.now(), x: px, y: py, color, size });
-  }
+    if (state.paintQueue.length > 0)
+      console.error(`Shutdown with ${state.paintQueue.length} unpersisted operations`);
 
-  if (updates.length > 0) {
-    io.emit('updates', updates);
-    saveCanvas();
-    flushHistory();
-  }
+    await pool.end();
+    process.exit(0);
+  })();
 
-  isFlushing = false;
-}, 50);
+  return state.shutdownPromise;
+}
 
-server.listen(PORT, 'localhost', () => {
-  console.log(`Server on http://localhost:${PORT}`);
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+start().catch(async error => {
+  console.error('Failed to start Canvas:', error);
+  await pool.end();
+
+  process.exit(1);
 });
