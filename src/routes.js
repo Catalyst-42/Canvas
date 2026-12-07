@@ -8,6 +8,10 @@ const router = express.Router();
 
 if (process.env.SERVE_STATIC == 'true') {
     router.use(express.static(path.join(__dirname, '..', 'public')));
+
+    router.get('/', (req, res) => {
+        res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+    });
 }
 
 router.get('/health', async (req, res) => {
