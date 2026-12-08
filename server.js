@@ -13,11 +13,11 @@ const { pool, initializeDatabase, upsertPixels, deletePixels, insertHistory } = 
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { maxHttpBufferSize: 1e6 });
+const BASE_PATH = process.env.BASE_PATH.replace(/\/+$/, '');
+const io = new Server(server, { path: `${BASE_PATH}/socket.io/`, maxHttpBufferSize: 1e6 });
 
 const PORT = Number(process.env.PORT);
 const HOST = process.env.HOST;
-const BASE_PATH = process.env.BASE_PATH;
 
 const state = {
   paintQueue: [],
@@ -120,23 +120,9 @@ async function flushPaintQueue() {
   }
 }
 
-// API routes
-// Canvas routes
-app.use(BASE_PATH, routes);
+app.use(BASE_PATH || '/', routes);
 
-// Static files and main page
-if (process.env.SERVE_STATIC == 'true') {
-    app.use(BASE_PATH, express.static(path.join(__dirname, 'public')));
-    // Serve main HTML file at the root of the subroute
-    app.get(BASE_PATH, (req, res) => {
-        res.sendFile(path.join(__dirname, 'public', 'index.html'));
-    });
-}
-
-// Socket.IO connection (without API prefix)
 io.on('connection', socket => {
-    return socket.disconnect(true);
-
   socket.emit('canvas:init', Buffer.from(canvas));
 
   socket.on('canvas:paint', payload => {
@@ -169,7 +155,7 @@ async function start() {
     });
   });
 
-  console.log(`Server available at http://${HOST}:${PORT}${BASE_PATH}/api`);
+  console.log(`Server available at http://${HOST}:${PORT}${BASE_PATH}/`);
 }
 
 async function shutdown(signal) {

@@ -14,7 +14,7 @@ if (process.env.SERVE_STATIC == 'true') {
     });
 }
 
-router.get('/health', async (req, res) => {
+router.get('/api/health', async (req, res) => {
     try {
         await pool.query('SELECT 1');
         res.json({
@@ -29,7 +29,7 @@ router.get('/health', async (req, res) => {
     }
 });
 
-router.get('/config', (req, res) => {
+router.get('/api/config', (req, res) => {
     res.json({
         width: WIDTH,
         height: HEIGHT

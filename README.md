@@ -46,8 +46,7 @@ npm start
 
 Server will be opened at selected host and port from `.env` file. Also to generate and view history of canvas, you do need to install python dependencies to run `history.py` script:
 
-```
-zsh
+```zsh
 pip install -r requirements.txt
 python3 history.py
 ```

@@ -29,6 +29,10 @@ input+label {
   padding-top: var(--space);
 }
 
+input[type="color"]::-moz-color-swatch {
+  border: none;
+}
+
 .app-shell {
   display: flex;
   align-items: flex-start;

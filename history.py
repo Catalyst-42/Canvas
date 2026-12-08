@@ -14,7 +14,7 @@ DRAWING_HISTORY = "./data/animation.mp4"
 RESULT_CANVAS = "./data/final_canvas.png"
 
 CANVAS_WIDTH = int(os.getenv("CANVAS_WIDTH"))
-CANVAS_HEIGHT = int(os.getenv("CANVAS_WIDTH")) 
+CANVAS_HEIGHT = int(os.getenv("CANVAS_HEIGHT")) 
 
 FRAME_INTERVAL = 50
 PROGRESS_INTERVAL = 100_000

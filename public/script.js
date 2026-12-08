@@ -3,7 +3,7 @@ const PAINT_RECORD_SIZE = 6;
 const UPDATE_RECORD_SIZE = 5;
 const MAX_POINTS_PER_MESSAGE = 2_000;
 const MAX_OUTBOUND_POINTS = 20_000;
-const BASE_PATH = '/canvas';
+const BASE_PATH = window.location.pathname.replace(/\/$/, '');
 
 // DOM
 const canvas = document.getElementById('canvas');
@@ -66,7 +66,7 @@ function getBytes(data) {
 // Network
 async function initApp() {
     try {
-        const response = await fetch(BASE_PATH + '/config');
+        const response = await fetch(BASE_PATH + '/api/config');
         const config = await response.json();
 
         WIDTH = config.width;
@@ -86,9 +86,10 @@ async function initApp() {
 }
 
 function setupSocket() {
-    socket = io(BASE_PATH, {
-        path: '/socket.io/'
+    socket = io({
+        path: `${BASE_PATH}/socket.io/`
     });
+
     socket.on('connect', () => { initialized = false; });
     socket.on('disconnect', () => { initialized = false; outbound.length = 0; });
     socket.on('canvas:init', initializeCanvas);
