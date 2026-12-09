@@ -35,7 +35,7 @@ input[type="color"]::-moz-color-swatch {
 
 .app-shell {
   opacity: 0;
-  transition: opacity 500ms ease;
+  transition: opacity 50ms ease;
   display: flex;
   align-items: flex-start;
   gap: var(--space);
