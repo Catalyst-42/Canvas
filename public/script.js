@@ -199,6 +199,12 @@ function renderLoop() {
     if (dirty) {
         ctx.putImageData(image, 0, 0);
         dirty = false;
+
+        if (initialized && !document.documentElement.classList.contains('app-ready')) {
+            requestAnimationFrame(() => {
+                document.documentElement.classList.add('app-ready');
+            });
+        }
     }
 
     requestAnimationFrame(renderLoop);

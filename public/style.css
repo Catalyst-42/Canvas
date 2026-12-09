@@ -34,6 +34,8 @@ input[type="color"]::-moz-color-swatch {
 }
 
 .app-shell {
+  opacity: 0;
+  transition: opacity 500ms ease;
   display: flex;
   align-items: flex-start;
   gap: var(--space);
@@ -215,3 +217,15 @@ input[type="range"]::-moz-range-thumb {
     grid-template-columns: repeat(4, 1fr);
   }
 }
+
+/* Reveal the application only after its initial canvas image is drawn. */
+html.app-ready .app-shell {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell {
+    transition: none;
+  }
+}
+
