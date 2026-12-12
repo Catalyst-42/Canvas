@@ -54,6 +54,3 @@ Server will be opened at selected host and port from `.env` file. Also to genera
 pip install -r requirements.txt
 python3 history.py
 ```
-
-## History
-Guess you can view a history of drawings on releases tab. 
