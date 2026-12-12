@@ -1,6 +1,10 @@
 # Canvas
 Online pixel art canvas. Here you can draw with simple pencil, choose color and brush size. Thats all. Also server can store history of a drawings, so as administrator you can export history of canvas to video file.
 
+## Preview
+
+![Canvas](<img/Canvas - Sudden meeting.png>)
+
 ## Database
 To initialize database we need to create table of canvas pixels and historical table of all cahnges: 
 
@@ -50,3 +54,6 @@ Server will be opened at selected host and port from `.env` file. Also to genera
 pip install -r requirements.txt
 python3 history.py
 ```
+
+## History
+Guess you can view a history of drawings on releases tab. 
