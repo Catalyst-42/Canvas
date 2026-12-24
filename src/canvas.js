@@ -44,15 +44,12 @@ function getPixel(x, y) {
 }
 
 function expandBrush(point, pixelChanges) {
-    const radius = Math.floor(point.size / 2);
+    const half = Math.floor((point.size - 1) / 2);
 
-    for (let dx = -radius; dx <= radius; dx++) {
-        for (let dy = -radius; dy <= radius; dy++) {
-            if (dx * dx + dy * dy > radius * radius)
-                continue;
-
-            const x = point.x + dx;
-            const y = point.y + dy;
+    for (let dy = 0; dy < point.size; dy++) {
+        for (let dx = 0; dx < point.size; dx++) {
+            const x = point.x + dx - half;
+            const y = point.y + dy - half;
 
             if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT)
                 continue;
@@ -71,7 +68,6 @@ function expandBrush(point, pixelChanges) {
         }
     }
 }
-
 module.exports = {
     canvas,
     WIDTH,
